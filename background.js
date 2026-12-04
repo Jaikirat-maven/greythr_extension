@@ -157,7 +157,8 @@ async function updateBadge() {
 
     const headsUp = headsUpMinutes ?? DEFAULT_HEADSUP_MINUTES;
 
-    applyBadge(r);
+    const { badgeEnabled } = await chrome.storage.local.get("badgeEnabled");
+    applyBadge(r, badgeEnabled);
     // We just fetched fresh data, so this IS the "check there are no new swipes
     // before sending" step. Fire anything already due (guards keep it once/day).
     await Promise.allSettled([
@@ -169,7 +170,8 @@ async function updateBadge() {
     scheduleNotifyAlarms(r, headsUp);
     await chrome.storage.local.set({ lastBgRunAt: Date.now(), lastBgStatus: "ok" });
   } catch (e) {
-    chrome.action.setBadgeText({ text: e.code === 401 ? "•" : "!" });
+    const { badgeEnabled } = await chrome.storage.local.get("badgeEnabled");
+    chrome.action.setBadgeText({ text: badgeEnabled === false ? "" : e.code === 401 ? "•" : "!" });
     chrome.action.setBadgeBackgroundColor({
       color: e.code === 401 ? "#9e9e9e" : "#c62828",
     });

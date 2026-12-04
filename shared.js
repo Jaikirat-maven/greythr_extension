@@ -6,8 +6,9 @@ export const DEFAULT_HEADSUP_MINUTES = 10; // "N min till you can leave" heads-u
 
 // --- Theming --------------------------------------------------------------
 export const DEFAULT_THEME = "auto"; // auto | light | dark
-export const DEFAULT_ACCENT = "#3b82f6"; // hex; a preset key is also accepted
+export const DEFAULT_ACCENT = "#d40000"; // hex; a preset key is also accepted
 export const ACCENTS = {
+  crimson: ["#d40000", "#d40000"],
   blue: ["#3b82f6", "#6366f1"],
   violet: ["#8b5cf6", "#6366f1"],
   green: ["#10b981", "#059669"],
@@ -17,9 +18,9 @@ export const ACCENTS = {
 };
 // Per-state colors (the ring/pill change with the situation).
 export const DEFAULT_STATE_COLORS = {
-  done: "#22c55e", // complete / ready to leave
-  waiting: "#f59e0b", // clocked out / work done, waiting for leave time
-  over: "#ef4444", // over the break budget
+  done: "#15803d", // complete / ready to leave
+  waiting: "#b45309", // work done, waiting for leave time
+  over: "#d40000", // over the break budget
 };
 
 // --- small hex/HSL helpers (for deriving a gradient from one accent color) --
@@ -88,6 +89,11 @@ export function applyTheme(theme = DEFAULT_THEME, accent = DEFAULT_ACCENT, color
   else [a1, a2] = deriveGradient(DEFAULT_ACCENT);
   root.style.setProperty("--blue", a1);
   root.style.setProperty("--indigo", a2);
+  const [r, g, b] = hexToRgb(a1).map((channel) => {
+    const value = channel / 255;
+    return value <= 0.04045 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4;
+  });
+  root.style.setProperty("--on-accent", r * 0.2126 + g * 0.7152 + b * 0.0722 > 0.179 ? "#000" : "#fff");
 
   const c = colors || {};
   root.style.setProperty("--green", c.done || DEFAULT_STATE_COLORS.done);
@@ -314,8 +320,12 @@ export function fmtAge(ms) {
 
 // Sets the toolbar badge from a computeAttendance result. Works from both the
 // popup and the service worker (chrome.action is available in both).
-export function applyBadge(r) {
+export function applyBadge(r, enabled = true) {
   if (typeof chrome === "undefined" || !chrome.action) return;
+  if (!enabled || !r.hasData) {
+    chrome.action.setBadgeText({ text: "" });
+    return;
+  }
   // Prefer "time until you can leave" (honours the 7pm floor); fall back to work remaining.
   const done = r.canLeave != null ? r.canLeave : r.completed;
   const secs = r.tillLeaveSec != null ? r.tillLeaveSec : r.remainingSec;
@@ -327,7 +337,7 @@ export function applyBadge(r) {
   const mins = Math.round(secs / 60);
   const text = mins >= 60 ? `${Math.floor(mins / 60)}h` : `${mins}m`;
   chrome.action.setBadgeText({ text });
-  chrome.action.setBadgeBackgroundColor({ color: r.clockedIn ? "#1565c0" : "#9e9e9e" });
+  chrome.action.setBadgeBackgroundColor({ color: r.clockedIn ? "#d40000" : "#475569" });
 }
 
 // Creates a notification and resolves only once Chrome confirms it — awaiting

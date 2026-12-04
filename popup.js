@@ -1,697 +1,639 @@
 import {
-  fetchSwipes,
-  fetchInsights,
-  fetchCalendar,
-  computeAttendance,
-  applyBadge,
-  maybeNotifyLeave,
-  maybeNotifyHeadsUp,
-  maybeNotifyBreak,
-  saveCache,
-  loadCache,
-  requestAutoLogin,
-  getAutoLoginSettings,
-  fmtAge,
-  fmtDuration,
-  fmtClock,
-  clockFromSeconds,
-  todayStr,
-  monthStartStr,
-  applyTheme,
-  DEFAULT_REQUIRED_MINUTES,
-  DEFAULT_LEAVE_MINUTES,
-  DEFAULT_HEADSUP_MINUTES,
-  DEFAULT_THEME,
-  DEFAULT_ACCENT,
+  fetchSwipes, fetchInsights, fetchCalendar, computeAttendance,
+  applyBadge, maybeNotifyLeave, maybeNotifyHeadsUp, maybeNotifyBreak,
+  saveCache, loadCache, requestAutoLogin, getAutoLoginSettings,
+  fmtAge, fmtDuration, fmtClock, clockFromSeconds, todayStr, monthStartStr, applyTheme,
+  DEFAULT_REQUIRED_MINUTES, DEFAULT_LEAVE_MINUTES, DEFAULT_HEADSUP_MINUTES,
 } from "./shared.js";
 
-async function applyStoredTheme() {
-  const { theme, accent, colors } = await chrome.storage.local.get([
-    "theme",
-    "accent",
-    "colors",
-  ]);
-  applyTheme(theme || DEFAULT_THEME, accent || DEFAULT_ACCENT, colors);
-}
-applyStoredTheme();
-matchMedia("(prefers-color-scheme: dark)").addEventListener("change", applyStoredTheme);
-
 const $ = (id) => document.getElementById(id);
-const RING_C = 2 * Math.PI * 52; // circumference of the progress ring
+const get = (keys) => chrome.storage.local.get(keys);
+const defaultTenant = "mavenvista";
+const dateFromKey = (key) => new Date(key + "T00:00:00");
+const fullDate = (date) => date.toLocaleDateString([], { weekday: "short", day: "numeric", month: "short" });
+const icon = (name) => '<svg class="icon" aria-hidden="true"><use href="#i-' + name + '"></use></svg>';
+const text = (id, value) => { $(id).textContent = value; };
+const setVisible = (id, visible) => { $(id).hidden = !visible; };
 
-let selected = startOfDay(new Date()); // currently viewed day
-let lastData = null; // raw swipes response for `selected`
-let cfg = {
-  requiredMinutes: DEFAULT_REQUIRED_MINUTES,
-  leaveMinutes: DEFAULT_LEAVE_MINUTES,
-  headsUpMinutes: DEFAULT_HEADSUP_MINUTES,
-};
-let tick = null;
-let monthLoadedKey = null; // "YYYY-M" currently rendered in the month panel
-let centerKey = "till"; // which metric the ring center shows
-let lastRenderedKey = null; // to animate only on view switch, not every tick
+const views = ["today", "month", "settings"];
+const liveModes = ["till", "worked", "breakLeft", "breakTaken"];
+const pastModes = ["worked", "breakTaken"];
+let settings = {};
+let currentView = "today";
+let selectedDay = todayStr();
+let month = dateFromKey(monthStartStr(new Date()));
+let selectedMonthDay = selectedDay;
+let loadedDay;
+let loadedMonth;
+let centerKey = "till";
+let dailyData;
+let liveData;
+let dailyRequest = 0;
+let monthRequest = 0;
+let previewRequest = 0;
+let dailySyncAt;
+let isSetup = false;
+let dailyStale = false;
+let settingsObserver;
 
-function animateSwap(el) {
-  el.classList.remove("swap");
-  void el.offsetWidth; // force reflow so the animation restarts
-  el.classList.add("swap");
-}
+const requiredSeconds = () => (settings.requiredMinutes || DEFAULT_REQUIRED_MINUTES) * 60;
+const leaveMinutes = () => settings.leaveMinutes ?? DEFAULT_LEAVE_MINUTES;
+const headsUp = () => settings.headsUpMinutes ?? DEFAULT_HEADSUP_MINUTES;
+const linked = () => !!(settings.subdomain && settings.empId);
 
-const MODES_LIVE = ["till", "worked", "breakLeft", "breakTaken"];
-const MODES_PAST = ["worked", "breakTaken"];
-const currentModes = (live) => (live ? MODES_LIVE : MODES_PAST);
-
-// One metric view for the ring center: { label, value, progress, state, neg }
-function metricFor(key, r, live) {
-  const workState = r.completed
-    ? "st-done"
-    : live && r.clockedIn
-    ? "st-in"
-    : "st-out";
-
-  if (key === "worked") {
-    return { label: "worked", value: fmtDuration(r.workedSec), progress: r.progress, state: workState };
+function attendance(data, key) {
+  const countLive = key === todayStr();
+  const options = countLive ? { countLive, leaveMinutes: leaveMinutes() } : { countLive };
+  if (!countLive) {
+    const past = computeAttendance(data, requiredSeconds(), options);
+    options.now = past.lastSwipe || dateFromKey(key);
   }
+  return computeAttendance(data, requiredSeconds(), options);
+}
 
-  if (key === "till") {
-    const done = live && r.canLeave;
-    const secs = live && r.tillLeaveSec != null ? r.tillLeaveSec : r.remainingSec;
-    return {
-      label: done ? "" : "till leave",
-      value: done ? "Go home 🎉" : fmtDuration(secs),
-      progress: r.progress,
-      state: done ? "st-done" : live && r.clockedIn ? "st-in" : "st-out",
-    };
+function paintShell() {
+  applyTheme(settings.theme, settings.accent, settings.colors);
+  isSetup = !linked();
+  $("app").classList.toggle("connected", !isSetup);
+  text("brandName", isSetup ? "greytHR Time Remaining" : "greytHR");
+  text("tenant", settings.subdomain || "");
+  setVisible("tenant", !isSetup);
+  setVisible("setupBadge", isSetup);
+  setVisible("refresh", !isSetup);
+  setVisible("navigation", !isSetup);
+  setVisible("dateNav", !isSetup);
+  setVisible("footer", !isSetup);
+  if (!isSetup && !$("settingsFrame").hasAttribute("src")) $("settingsFrame").src = "options.html?popup";
+  updateBadgePreview();
+  paintSync();
+}
+
+function updateBadgePreview() {
+  const visible = !isSetup && settings.badgeEnabled !== false && liveData;
+  if (visible) {
+    const r = attendance(liveData, todayStr());
+    text("headerBadge", r.canLeave ? "✓ Ready" : fmtDuration(r.tillLeaveSec ?? r.remainingSec));
+    $("headerBadge").title = r.canLeave ? "Ready to leave" : "Time until earliest leave";
   }
-
-  // break left — only meaningful on today (needs a live budget)
-  if (key === "breakLeft") {
-    if (!live || r.breakBudgetSec == null || r.breakLeftSec == null) {
-      return { label: "break left", value: "--", progress: 0, state: "st-out" };
-    }
-    const over = r.breakTakenSec > r.breakBudgetSec + 0.5;
-    const prog =
-      r.breakBudgetSec > 0
-        ? Math.min(1, r.breakTakenSec / r.breakBudgetSec)
-        : r.breakTakenSec > 0
-        ? 1
-        : 0;
-    return over
-      ? {
-          label: "over break",
-          value: "+" + fmtDuration(r.breakTakenSec - r.breakBudgetSec),
-          progress: 1,
-          state: "st-over",
-          neg: true,
-        }
-      : { label: "break left", value: fmtDuration(r.breakLeftSec), progress: prog, state: "st-in" };
-  }
-
-  // break taken — works today and on past days
-  if (r.breakTakenSec == null) {
-    return { label: "break taken", value: "--", progress: 0, state: "st-out" };
-  }
-  const budget = live ? r.breakBudgetSec : null; // only compare to budget on today
-  const over = budget != null && r.breakTakenSec > budget + 0.5;
-  const prog = budget ? Math.min(1, r.breakTakenSec / budget) : 0;
-  return {
-    label: "break taken",
-    value: fmtDuration(r.breakTakenSec),
-    progress: prog,
-    state: over ? "st-over" : "st-in",
-    neg: over,
-  };
+  setVisible("headerBadge", visible);
 }
 
-function startOfDay(d) {
-  const x = new Date(d);
-  x.setHours(0, 0, 0, 0);
-  return x;
-}
-function isToday(d) {
-  return startOfDay(d).getTime() === startOfDay(new Date()).getTime();
-}
-function dateKey(d) {
-  return todayStr(d);
+function paintSync() {
+  const at = Math.max(dailySyncAt || 0, settings.lastBgStatus === "ok" ? settings.lastBgRunAt || 0 : 0);
+  const paused = settings.lastBgStatus === "expired" && (!at || settings.lastBgRunAt > at);
+  text("syncStatus", isSetup ? "" : paused ? "Sync paused" : at ? "Synced " + fmtAge(at) : "Waiting for sync");
+  $("syncStatus").title = "Background auto-refresh runs every minute.";
 }
 
-function dateLabel(d) {
-  const t = startOfDay(new Date()).getTime();
-  const diff = Math.round((startOfDay(d).getTime() - t) / 86400000);
-  if (diff === 0) return "Today";
-  if (diff === -1) return "Yesterday";
-  return d.toLocaleDateString([], { weekday: "short", day: "numeric", month: "short" });
-}
-
-function stopTick() {
-  if (tick) { clearInterval(tick); tick = null; }
-}
-
-function showState(html, isError = false) {
-  stopTick();
-  hideNotice();
+function showDayState(title, message, { error = false, action, busy = false } = {}) {
   const el = $("state");
-  el.innerHTML = html;
-  el.className = "state" + (isError ? " error" : "");
-  el.classList.remove("hidden");
-  $("main").classList.add("hidden");
-  el.querySelectorAll("a[data-portal]").forEach((a) =>
-    a.addEventListener("click", openPortal)
-  );
+  setVisible("dailyContent", false);
+  setVisible("notice", false);
+  el.className = "card state" + (error ? " error" : "");
+  el.setAttribute("aria-busy", String(busy));
+  el.replaceChildren();
+  const heading = document.createElement("h2");
+  heading.textContent = title;
+  el.append(heading);
+  if (message) {
+    const description = document.createElement("p");
+    description.className = "subtle";
+    description.textContent = message;
+    el.append(description);
+  }
+  if (action) el.append(portalAction(action, true));
+  setVisible("state", true);
 }
 
-function showNotice(html, type = "warn") {
+function portalAction(label, primary = false) {
+  const button = document.createElement("button");
+  button.type = "button";
+  button.className = primary ? "primary" : "text-button";
+  button.textContent = label;
+  button.addEventListener("click", () => openPortal());
+  return button;
+}
+
+function showNotice(title, message, expired = false, action = false) {
   const el = $("notice");
-  el.innerHTML = html;
-  el.className = "notice " + type;
-  el.querySelectorAll("a[data-portal]").forEach((a) =>
-    a.addEventListener("click", openPortal)
-  );
-}
-function hideNotice() {
-  $("notice").className = "notice hidden";
-}
-
-// Background-tick diagnostic: proves the 1-min worker runs without clicks.
-async function refreshBgStatus() {
-  const el = $("bgStatus");
-  if (!el) return;
-  const s = await chrome.storage.local
-    .get(["lastBgRunAt", "lastBgStatus", "lastBgError", "autoLoginFailCount"])
-    .catch(() => ({}));
-  el.classList.remove("bad");
-  if (!s.lastBgRunAt) {
-    el.textContent = "Auto-refresh hasn't run yet in the background.";
-    return;
-  }
-  const age = fmtAge(s.lastBgRunAt);
-  if (s.lastBgStatus === "ok") {
-    el.textContent = `Auto-refresh ran ${age} ✓`;
-  } else if (s.lastBgStatus === "expired") {
-    el.classList.add("bad");
-    el.textContent =
-      (s.autoLoginFailCount || 0) >= 3
-        ? `Auto-refresh: session expired, auto sign-in stopped (check credentials in Settings) · ${age}`
-        : `Auto-refresh: session expired, signing back in… · ${age}`;
-  } else if (s.lastBgStatus === "setup") {
-    el.textContent = "Auto-refresh waiting for account link.";
-  } else {
-    el.classList.add("bad");
-    el.textContent = `Auto-refresh error ${age}: ${s.lastBgError || "unknown"}`;
-  }
+  el.className = "notice" + (expired ? " error" : "");
+  const heading = document.createElement("strong");
+  heading.textContent = title;
+  const description = document.createElement("span");
+  description.className = "subtle";
+  description.textContent = message;
+  el.replaceChildren(heading, description);
+  if (action) el.append(portalAction("Sign in to greytHR"));
+  setVisible("notice", true);
 }
 
-function render() {
-  if (!lastData) return;
-  const live = isToday(selected);
-  const r = computeAttendance(lastData, cfg.requiredMinutes * 60, {
-    countLive: live,
-    now: new Date(),
-    leaveMinutes: cfg.leaveMinutes,
-  });
+function shiftStatus(r, live) {
+  const overBreak = live && r.breakBudgetSec != null && r.breakTakenSec > r.breakBudgetSec + 0.5;
+  if (live && r.canLeave && !r.lastIsOut) return ["Ready to leave", "ready", "✓"];
+  if (live && r.completed && !r.canLeave) return ["Work done · Waiting", "waiting", "◷"];
+  if (live && overBreak) return ["Over break", "over", "!"];
+  if (live && r.lastIsOut && !r.completed) return ["On break", "break", "Ⅱ"];
+  if (live && r.clockedIn) return ["Clocked in", "working", "●"];
+  return [r.lastIsOut ? "Clocked out" : "Open swipe", "off", "○"];
+}
 
-  $("state").classList.add("hidden");
-  $("main").classList.remove("hidden");
-
-  const canGo = live && r.canLeave != null ? r.canLeave : r.completed;
-
-  // Pick the metric to show in the ring center (tap the ring to cycle).
-  const modes = currentModes(live);
-  if (!modes.includes(centerKey)) centerKey = modes[0];
-  const m = metricFor(centerKey, r, live);
-
-  // Ring
-  const ring = $("ringFg");
-  ring.style.strokeDasharray = RING_C;
-  ring.style.strokeDashoffset = RING_C * (1 - m.progress);
-
-  // Ring color state (drives gradient/glow via CSS)
-  const app = $("app");
-  app.classList.remove("st-in", "st-out", "st-done", "st-over");
-  app.classList.add(m.state);
-
-  // Center
-  $("centerLabel").textContent = m.label;
-  $("centerValue").textContent = m.value;
-  $("centerValue").className = "ringvalue" + (m.neg ? " neg" : "");
-
-  // Animate the swap only when the view actually changed (not every tick).
-  if (centerKey !== lastRenderedKey) {
-    animateSwap($("centerLabel"));
-    animateSwap($("centerValue"));
-    lastRenderedKey = centerKey;
+function renderMetrics(r, live) {
+  const over = r.breakBudgetSec != null && r.breakTakenSec > r.breakBudgetSec + 0.5;
+  const breakLeft = over ? "+" + fmtDuration(r.breakTakenSec - r.breakBudgetSec) : fmtDuration(r.breakLeftSec);
+  const netLeft = r.completed ? "Target met" : fmtDuration(r.remainingSec) + " net left";
+  const modes = live ? liveModes : pastModes;
+  const mode = modes.includes(centerKey) ? centerKey : modes[0];
+  const metric = {
+    till: ["Till earliest leave", fmtDuration(r.tillLeaveSec ?? r.remainingSec)],
+    worked: ["Worked", fmtDuration(r.workedSec)],
+    breakLeft: [over ? "Over break" : "Break left", r.breakLeftSec == null ? "—" : breakLeft],
+    breakTaken: ["Break taken", fmtDuration(r.breakTakenSec)],
+  }[mode];
+  const [status, tone, symbol] = shiftStatus(r, live);
+  text("statusPill", symbol + " " + status);
+  $("statusPill").dataset.tone = tone;
+  text("shiftTarget", fmtDuration(r.requiredSec) + " shift");
+  text("centerLabel", metric[0]);
+  text("centerValue", metric[1]);
+  $("metricButton").setAttribute("aria-label", metric.join(", ") + ". Show next metric");
+  if ($("modeDots").dataset.mode !== mode) {
+    $("modeDots").innerHTML = modes.map((key) => key === mode ? '<span class="active"></span>' : "<span></span>").join("");
+    $("modeDots").dataset.mode = mode;
   }
 
-  // Mode dots
-  const dotsEl = $("modeDots");
-  if (modes.length > 1) {
-    dotsEl.style.display = "flex";
-    dotsEl.innerHTML = modes
-      .map((k) => `<span class="dot-m${k === centerKey ? " active" : ""}"></span>`)
-      .join("");
-  } else {
-    dotsEl.style.display = "none";
-  }
+  const end = live ? r.earliestLeave : r.lastSwipe;
+  text("leaveLabel", live ? "Leave at" : r.lastIsOut ? "Last out" : "Last swipe");
+  text("leaveAt", fmtClock(end));
+  const percent = Math.round(r.progress * 100);
+  const breakPercent = live && r.breakBudgetSec > 0
+    ? 100 * r.breakTakenSec / (r.requiredSec + r.breakBudgetSec)
+    : 0;
+  $("workProgress").setAttribute("aria-valuenow", percent);
+  $("workedBar").style.width = percent + "%";
+  $("breakBar").style.width = Math.min(100 - percent, breakPercent) + "%";
+  text("progressStart", fmtClock(r.firstIn));
+  text("progressLabel", percent + "% done");
+  text("progressEnd", fmtClock(end));
+  text("worked", fmtDuration(r.workedSec));
+  text("workedDetail", netLeft);
+  text("breakLabel", live ? over ? "Over break" : "Break left" : "Break taken");
+  text("breakValue", live && r.breakLeftSec != null ? breakLeft : fmtDuration(r.breakTakenSec));
+  text("breakDetail", live && r.breakBudgetSec != null
+    ? fmtDuration(r.breakTakenSec) + " of " + fmtDuration(r.breakBudgetSec) + " used"
+    : countLabel(r.breakCount, "break"));
+  text("firstIn", fmtClock(r.firstIn));
+  text("firstDetail", live ? "First swipe today" : "First swipe");
+  const reminder = live && !r.canLeave && r.earliestLeave && settings.notificationsEnabled !== false && headsUp() > 0;
+  text("extraLabel", live ? "Reminder" : "Required");
+  text("extraValue", live
+    ? reminder ? fmtClock(new Date(r.earliestLeave.getTime() - headsUp() * 60000)) : "—"
+    : fmtDuration(r.requiredSec));
+  text("extraDetail", live
+    ? reminder ? headsUp() + "m heads-up" : r.canLeave ? "Ready to leave" : "Heads-up off"
+    : netLeft);
+}
 
-  const pill = $("statusPill");
-  if (canGo) {
-    pill.textContent = "Ready to leave";
-    pill.className = "pill done";
-  } else if (live && r.completed) {
-    pill.textContent = "Work done · waiting";
-    pill.className = "pill out";
-  } else if (live && r.clockedIn) {
-    pill.textContent = "Clocked in";
-    pill.className = "pill in";
-  } else if (r.hasData) {
-    pill.textContent = "Clocked out";
-    pill.className = "pill out";
-  } else {
-    pill.textContent = "No swipes";
-    pill.className = "pill";
-  }
+function countLabel(count, unit) {
+  return count + " " + unit + (count === 1 ? "" : "s");
+}
 
-  // Stats — two middle cells adapt to today vs a past day.
-  $("worked").textContent = fmtDuration(r.workedSec);
-  $("firstIn").textContent = fmtClock(r.firstIn);
-  if (live && r.breakLeftSec != null) {
-    $("lblB").textContent = "Break left";
-    $("statB").textContent = fmtDuration(r.breakLeftSec);
-    $("lblC").textContent = "Leave at";
-    $("statC").textContent = fmtClock(r.earliestLeave);
-  } else {
-    $("lblB").textContent = "Required";
-    $("statB").textContent = fmtDuration(r.requiredSec);
-    $("lblC").textContent = r.lastIsOut ? "Last out" : "Last swipe";
-    $("statC").textContent = fmtClock(r.lastSwipe);
-  }
+function swipeRow(start, end, label, sec, tone, glyph) {
+  return '<div class="swipe-row" data-tone="' + tone + '">' + icon(glyph) +
+    '<div><strong class="mono">' + fmtClock(start) + " → " + end +
+    '</strong><small>' + label + '</small></div><strong class="mono">' + sec + '</strong></div>';
+}
 
-  // Timeline
-  const tl = $("timeline");
-  tl.innerHTML = "";
-  $("tlHead").classList.toggle("hidden", r.segments.length === 0);
-  for (const s of r.segments) {
-    const div = document.createElement("div");
-    div.className = "tl" + (s.open ? " open" : "");
-    div.innerHTML =
-      `<span class="dot"></span>` +
-      `<span class="time">${fmtClock(s.in)} → ${s.open ? "now" : fmtClock(s.out)}</span>` +
-      `<span class="dur">${fmtDuration(s.sec)}</span>`;
-    tl.appendChild(div);
+function renderTimeline(r, live) {
+  const rows = [];
+  let previousOut;
+  for (const segment of r.segments) {
+    if (previousOut && segment.in > previousOut) {
+      rows.push(swipeRow(previousOut, fmtClock(segment.in), "Break taken",
+        fmtDuration((segment.in - previousOut) / 1000), "break", "clock"));
+    }
+    rows.push(swipeRow(segment.in, segment.open ? live ? "Now" : "—" : fmtClock(segment.out),
+      segment.open ? live ? "Active session" : "Open swipe" : "Work session",
+      segment.open && !live ? "—" : fmtDuration(segment.sec), segment.open ? "working" : "off", "clock"));
+    previousOut = segment.out;
   }
+  if (live && r.lastIsOut && !r.canLeave && !r.completed && r.lastSwipe) {
+    rows.push(swipeRow(r.lastSwipe, "Now", "Break in progress",
+      fmtDuration((Date.now() - r.lastSwipe.getTime()) / 1000), "break", "clock"));
+  }
+  setVisible("swipes", rows.length > 0);
+  text("swipeSummary", countLabel(r.segments.length, "session") + " · " +
+    countLabel(rows.length - r.segments.length, "break"));
+  $("timeline").innerHTML = rows.join("");
+}
 
-  // Keep the toolbar badge in sync from the data we already have (no fetch).
+function renderDay() {
+  if (!dailyData || !computeAttendance(dailyData, 1).hasData) return;
+  const live = selectedDay === todayStr() && !dailyStale;
+  const r = attendance(dailyData, selectedDay);
+  setVisible("state", false);
+  setVisible("dailyContent", true);
+  renderMetrics(r, selectedDay === todayStr());
+  renderTimeline(r, selectedDay === todayStr());
   if (live) {
-    applyBadge(r);
+    applyBadge(r, settings.badgeEnabled);
     maybeNotifyLeave(r);
-    maybeNotifyHeadsUp(r, cfg.headsUpMinutes);
-  }
-
-  // Live countdown today until you can actually leave (covers clocked-in work,
-  // the 7pm wait, and break time being consumed while clocked out).
-  stopTick();
-  if (live && !canGo) {
-    tick = setInterval(render, 1000);
+    maybeNotifyHeadsUp(r, headsUp());
   }
 }
 
-async function load() {
-  updateNav();
-  refreshBgStatus();
-  if (!$("monthPanel").classList.contains("hidden")) loadMonth();
-  const store = await chrome.storage.local.get([
-    "subdomain",
-    "empId",
-    "requiredMinutes",
-    "leaveMinutes",
-    "headsUpMinutes",
-    "centerKey",
-  ]);
-  cfg.requiredMinutes = store.requiredMinutes || DEFAULT_REQUIRED_MINUTES;
-  cfg.leaveMinutes = store.leaveMinutes ?? DEFAULT_LEAVE_MINUTES;
-  cfg.headsUpMinutes = store.headsUpMinutes ?? DEFAULT_HEADSUP_MINUTES;
-  if (store.centerKey) centerKey = store.centerKey;
+function updateDayNav() {
+  const current = selectedDay === todayStr();
+  text("dateLabel", fullDate(dateFromKey(selectedDay)));
+  $("dateLabel").dateTime = selectedDay;
+  setVisible("todayBadge", current);
+  setVisible("jumpToday", !current);
+  $("nextDay").disabled = current;
+}
 
-  if (!store.subdomain || !store.empId) {
-    await showSetup();
-    return;
+function setDayData(data) {
+  dailyData = data;
+  if (selectedDay === todayStr()) liveData = computeAttendance(data, 1).hasData ? data : undefined;
+  updateBadgePreview();
+  setVisible("notice", false);
+  if (computeAttendance(data, 1).hasData) renderDay();
+  else showDayState("No swipes recorded", selectedDay === todayStr()
+    ? "Use the day arrows to check past attendance."
+    : "No attendance swipes are available for this date.");
+}
+
+async function loadDay() {
+  updateDayNav();
+  if (!linked()) return showSetup();
+  const id = ++dailyRequest;
+  const key = selectedDay;
+  if (loadedDay !== key) {
+    dailyData = undefined;
+    showDayState("Loading attendance…", "", { busy: true });
   }
-
-  const key = dateKey(selected);
-
-  // 1. Instant paint from cache — the timer keeps ticking from the last state.
-  const cache = await loadCache();
-  const cached = cache[key];
-  if (cached && computeAttendance(cached.data, 1).hasData) {
-    lastData = cached.data;
-    hideNotice();
-    render();
-  } else {
-    $("state").classList.remove("hidden");
-    $("state").className = "state";
-    $("state").textContent = "Loading…";
-    $("main").classList.add("hidden");
-  }
-
-  // 2. Revalidate in the background (auto-refresh if the session is alive).
+  loadedDay = key;
+  const cached = (await loadCache().catch(() => ({})))[key];
+  if (id !== dailyRequest) return;
+  dailyStale = !!cached;
+  if (cached) setDayData(cached.data);
+  else if (!dailyData) showDayState("Loading attendance…", "", { busy: true });
   try {
-    const data = await fetchSwipes(store.subdomain, store.empId, key);
-    lastData = data;
-    await saveCache(key, data);
-    if (!computeAttendance(data, 1).hasData) {
-      showState(
-        isToday(selected) ? "No swipes recorded yet today." : "No swipes on this day."
-      );
-      return;
+    const data = await fetchSwipes(settings.subdomain, settings.empId, key);
+    if (id !== dailyRequest) return;
+    dailyStale = false;
+    dailySyncAt = Date.now();
+    paintSync();
+    setDayData(data);
+    await saveCache(key, data).catch(() => {});
+    if (id === dailyRequest && key === todayStr()) {
+      maybeNotifyBreak(attendance(data, key));
+      if (!liveData) applyBadge(attendance(data, key), settings.badgeEnabled);
     }
-    hideNotice();
-    render();
-    // Break-return check runs on fresh data (breaks only change on a new swipe).
-    if (isToday(selected)) {
-      maybeNotifyBreak(
-        computeAttendance(data, cfg.requiredMinutes * 60, {
-          leaveMinutes: cfg.leaveMinutes,
-        })
-      );
-    }
-  } catch (e) {
-    if (cached) {
-      // Keep showing the last known state; just tell the user it's stale.
-      if (e.code === 401) {
-        const auto = await getAutoLoginSettings().catch(() => null);
-        if (auto && auto.enabled && auto.failCount < 3) {
-          requestAutoLogin(store.subdomain, "popup-401").catch(() => {});
-          showNotice(
-            `Session expired — signing you back in… (the login tab closes itself). Showing last state (${fmtAge(cached.at)}).`,
-            "warn"
-          );
-        } else {
-          showNotice(
-            `Session expired — <a data-portal href="#">sign in to greytHR</a> to update. Showing last state (${fmtAge(cached.at)}).`,
-            "error"
-          );
-        }
-      } else {
-        showNotice(`Couldn't refresh — showing last state (${fmtAge(cached.at)}).`, "warn");
-      }
-    } else if (e.code === 401) {
-      const auto = await getAutoLoginSettings().catch(() => null);
-      if (auto && auto.enabled && auto.failCount < 3) {
-        requestAutoLogin(store.subdomain, "popup-401").catch(() => {});
-        showState(
-          'Your greytHR session expired — signing you back in…' +
-            '<span class="hintsm">The login tab closes itself. Live updates resume automatically. If this keeps showing, check your saved credentials in Settings.</span>',
-          true
-        );
-      } else {
-        showState(
-          'Your greytHR session has expired.' +
-            '<a class="btn" data-portal href="#">Sign in to greytHR</a>' +
-            '<span class="hintsm">Live updates resume automatically once you sign in. Tip: save your login in Settings for automatic re-login.</span>',
-          true
-        );
-      }
-    } else {
-      showState(
-        "Couldn't reach greytHR: " + e.message +
-          '<span class="hintsm">Check your connection and hit ⟳.</span>',
-        true
-      );
-    }
+  } catch (error) {
+    if (id !== dailyRequest) return;
+    const expired = error.code === 401;
+    const auto = expired ? await getAutoLoginSettings().catch(() => null) : null;
+    if (id !== dailyRequest) return;
+    const retrying = auto && auto.enabled && auto.failCount < 3;
+    if (retrying) requestAutoLogin(settings.subdomain, "popup-401").catch(() => {});
+    const title = expired ? "greytHR session expired" : "Couldn’t refresh attendance";
+    const message = expired
+      ? retrying ? "Signing you back in automatically." : "Sign in to resume attendance updates."
+      : "Check your connection, then refresh.";
+    const action = expired && !retrying;
+    if (cached) showNotice(title, message + " Last synced " + fmtAge(cached.at) + ".", expired, action);
+    else showDayState(title, message, { error: true, action: action ? "Sign in to greytHR" : null });
   }
 }
 
-function updateNav() {
-  $("dateLabel").textContent = dateLabel(selected);
-  $("nextDay").disabled = isToday(selected);
+function changeDay(delta) {
+  const day = dateFromKey(selectedDay);
+  day.setDate(day.getDate() + delta);
+  if (todayStr(day) > todayStr()) return;
+  selectedDay = todayStr(day);
+  loadDay();
 }
 
-function shiftDay(delta) {
-  const next = startOfDay(selected);
-  next.setDate(next.getDate() + delta);
-  if (next.getTime() > startOfDay(new Date()).getTime()) return;
-  selected = next;
-  load();
+const calendarStatuses = {
+  P: ["present", "P", "Present"],
+  A: ["absent", "A", "Absent"],
+  H: ["holiday", "H", "Holiday"],
+  O: ["off", "–", "Week off"],
+};
+
+function calendarStatus(info = {}) {
+  const status = info.session1hLabel || info.session2hLabel || info.dayType?.code;
+  return calendarStatuses[status] || ["", "", ""];
 }
 
-// --- Month overview (lazy-loaded calendar + insights) ---------------------
-function dayStatus(info) {
-  const l = info.session1hLabel || info.session2hLabel;
-  if (l === "P") return { k: "p", t: "Present" };
-  if (l === "A") return { k: "a", t: "Absent" };
-  if (l === "H") return { k: "h", t: "Holiday" };
-  if (l === "O") return { k: "o", t: "Week off" };
-  if (info.dayType && info.dayType.code === "O") return { k: "o", t: "Week off" };
-  return { k: "none", t: "" };
+function monthSummary(insights) {
+  if (!insights) return "";
+  const status = insights.monthlyStatusInfo;
+  const values = [
+    ["Present", status ? Math.round(status.P || 0) : "—"],
+    ["Absent", status ? Math.round(status.A || 0) : "—"],
+    ["Late-ins", Number.isFinite(Number(insights.lateInDays)) && insights.lateInDays != null ? Number(insights.lateInDays) : "—"],
+    ["Avg in", clockFromSeconds(insights.avgInTime)],
+    ["Avg out", clockFromSeconds(insights.avgOutTime)],
+    ["Avg work", insights.avgActualWorkHours == null ? "—" : fmtDuration(insights.avgActualWorkHours)],
+  ];
+  return '<section class="summary-grid" aria-label="Monthly summary">' + values.map(([label, value]) =>
+    '<div class="card tile"><span>' + label + '</span><strong class="mono">' + value + '</strong></div>'
+  ).join("") + "</section>";
 }
 
-function chip(label, val) {
-  return `<div class="chip"><span>${label}</span><b>${val}</b></div>`;
-}
-
-function renderMonth(calData, ins) {
-  const cal = calData.calendar;
-  const monthStr = (cal.month || cal.startDate).slice(0, 7);
-  const todayKey = todayStr();
-
-  let cells = "";
-  for (const e of cal.entries) {
-    const st = dayStatus(e.info);
-    const inMonth = e.date.slice(0, 7) === monthStr;
-    const day = parseInt(e.date.slice(8, 10), 10);
-    const isToday = e.date === todayKey;
-    const clickable = e.date <= todayKey;
-    cells +=
-      `<button class="mcell s-${st.k}${inMonth ? "" : " out"}${isToday ? " today" : ""}" ` +
-      `${clickable ? `data-date="${e.date}"` : "disabled"} ` +
-      `title="${e.date}${st.t ? " · " + st.t : ""}">${day}</button>`;
-  }
-
-  const wd = ["M", "T", "W", "T", "F", "S", "S"]
-    .map((d) => `<span class="wd">${d}</span>`)
-    .join("");
-
-  const legend =
-    `<div class="legend">` +
-    `<span><i class="lg-p"></i>Present</span>` +
-    `<span><i class="lg-a"></i>Absent</span>` +
-    `<span><i class="lg-h"></i>Holiday</span></div>`;
-
-  let chips = "";
-  if (ins) {
-    const P = ins.monthlyStatusInfo ? Math.round(ins.monthlyStatusInfo.P || 0) : "–";
-    const A = ins.monthlyStatusInfo ? Math.round(ins.monthlyStatusInfo.A || 0) : "–";
-    chips =
-      `<div class="chips">` +
-      chip("Present", P) +
-      chip("Absent", A) +
-      chip("Late-ins", ins.lateInDays ?? "–") +
-      chip("Avg in", clockFromSeconds(ins.avgInTime)) +
-      chip("Avg out", clockFromSeconds(ins.avgOutTime)) +
-      chip("Avg work", fmtDuration(ins.avgActualWorkHours || 0)) +
-      `</div>`;
-  }
-
-  const panel = $("monthPanel");
-  panel.innerHTML =
-    `<div class="wdrow">${wd}</div><div class="cells">${cells}</div>${legend}${chips}`;
-  panel.querySelectorAll(".mcell[data-date]").forEach((b) =>
-    b.addEventListener("click", () => {
-      selected = startOfDay(new Date(b.dataset.date + "T00:00:00"));
-      closeMonth(); // return to the day view for the picked date
-      load();
-    })
+function renderMonth(calendar, insights) {
+  const key = monthStartStr(month).slice(0, 7);
+  const today = todayStr();
+  const weekdays = ["M", "T", "W", "T", "F", "S", "S"].map((d) => "<span>" + d + "</span>").join("");
+  const cells = calendar.entries.filter((entry) => /^\d{4}-\d{2}-\d{2}$/.test(entry.date));
+  const startOffset = cells.length ? (dateFromKey(cells[0].date).getDay() + 6) % 7 : 0;
+  const days = cells.map((entry) => {
+    const [status, mark, label] = calendarStatus(entry.info);
+    const day = Number(entry.date.slice(8, 10));
+    const date = entry.date;
+    const outside = date.slice(0, 7) !== key ? " outside" : "";
+    return '<button type="button" class="day ' + status + outside + '" data-date="' + date +
+      '" aria-pressed="' + (date === selectedMonthDay) + '" aria-label="' + date +
+      (label ? ", " + label : "") + '"' + (date === today ? ' aria-current="date"' : "") +
+      (date > today ? " disabled" : "") + '>' + day + (mark ? '<i aria-hidden="true">' + mark + '</i>' : "") + '</button>';
+  }).join("");
+  const legend = Object.values(calendarStatuses).map(([className, mark, label]) =>
+    '<span><b class="' + className + '">' + mark + '</b> ' + label + '</span>'
+  ).join("");
+  $("monthPanel").innerHTML = '<section class="card calendar" aria-label="Attendance calendar">' +
+    '<div class="weekdays" aria-hidden="true">' + weekdays + '</div><div class="calendar-days">' +
+    '<span aria-hidden="true"></span>'.repeat(startOffset) +
+    days + '</div><div class="legend">' + legend + '</div></section>' +
+    '<section class="card row month-day"><div><h2 id="previewDate"></h2><p id="previewDetail" class="subtle" role="status"></p></div>' +
+    '<button id="viewDay" type="button" class="text-button">View day →</button></section>' + monthSummary(insights);
+  $("viewDay").addEventListener("click", () => {
+    selectedDay = selectedMonthDay;
+    setView("today");
+    $("todayTab").focus({ preventScroll: true });
+  });
+  $("monthPanel").querySelectorAll(".day:not(:disabled)").forEach((button) =>
+    button.addEventListener("click", () => selectMonthDay(button.dataset.date))
   );
+  selectMonthDay(selectedMonthDay);
 }
 
-function closeMonth() {
-  $("monthPanel").classList.add("hidden");
-  $("monthToggle").classList.remove("open");
-  $("app").classList.remove("month-open");
-  $("monthToggle").querySelector("span").textContent = "Month overview";
+async function selectMonthDay(key) {
+  const id = ++previewRequest;
+  selectedMonthDay = key;
+  $("monthPanel").querySelectorAll(".day[aria-pressed]").forEach((day) => {
+    day.setAttribute("aria-pressed", String(day.dataset.date === key));
+  });
+  text("previewDate", fullDate(dateFromKey(key)) + (key === todayStr() ? " · Today" : ""));
+  text("previewDetail", "Loading day…");
+  function paint(data) {
+    const r = attendance(data, key);
+    text("previewDetail", r.hasData ? "In " + fmtClock(r.firstIn) + " · Worked " + fmtDuration(r.workedSec) : "No swipes recorded");
+  }
+  const cached = (await loadCache())[key];
+  if (id !== previewRequest) return;
+  if (cached) paint(cached.data);
+  try {
+    const data = await fetchSwipes(settings.subdomain, settings.empId, key);
+    if (id === previewRequest) paint(data);
+  } catch {
+    if (id === previewRequest && !cached) text("previewDetail", "Day details unavailable");
+  }
 }
 
 async function loadMonth() {
+  const id = ++monthRequest;
+  ++previewRequest;
+  const date = month;
+  const key = monthStartStr(date);
+  loadedMonth = key;
+  text("monthLabel", date.toLocaleDateString([], { month: "long", year: "numeric" }));
   const panel = $("monthPanel");
-  panel.classList.remove("hidden");
-  const { subdomain, empId } = await chrome.storage.local.get(["subdomain", "empId"]);
-  if (!subdomain || !empId) {
-    panel.innerHTML = `<div class="mloading">Link your account first.</div>`;
+  $("nextMonth").disabled = monthStartStr(date) === monthStartStr(new Date());
+  panel.innerHTML = '<div class="card state" role="status">Loading month…</div>';
+  try {
+    const [data, insights] = await Promise.all([
+      fetchCalendar(settings.subdomain, settings.empId, date.getFullYear(), date.getMonth() + 1),
+      fetchInsights(settings.subdomain, settings.empId, key).catch(() => null),
+    ]);
+    if (id !== monthRequest) return;
+    if (!data.calendar?.entries?.length) {
+      panel.innerHTML = '<div class="card state">No attendance calendar for this month.</div>';
+      return;
+    }
+    renderMonth(data.calendar, insights);
+  } catch (error) {
+    if (id !== monthRequest) return;
+    panel.innerHTML = '<div class="card state error"><h2>Couldn’t load month</h2></div>';
+    const state = panel.firstElementChild;
+    if (error.code === 401) state.append(portalAction("Sign in to greytHR", true));
+    else {
+      const retry = document.createElement("button");
+      retry.type = "button";
+      retry.className = "secondary";
+      retry.textContent = "Retry";
+      retry.addEventListener("click", loadMonth);
+      state.append(retry);
+    }
+  }
+}
+
+function changeMonth(delta) {
+  month = new Date(month.getFullYear(), month.getMonth() + delta, 1);
+  selectedMonthDay = monthStartStr(month) === monthStartStr(new Date()) ? todayStr() : todayStr(month);
+  loadMonth();
+}
+
+function setView(view) {
+  if (!linked()) view = "today";
+  const changed = currentView !== view;
+  currentView = view;
+  for (const name of views) {
+    $(name + "Tab").setAttribute("aria-pressed", String(name === view));
+    setVisible(name + "View", name === view);
+  }
+  $("navigation").style.setProperty("--tab-index", views.indexOf(view));
+  if (changed) $("viewScroller").scrollTop = 0;
+  if (view === "today") {
+    if (!linked() || loadedDay !== selectedDay) loadDay();
+    else renderDay();
+  }
+  if (view === "month" && loadedMonth !== monthStartStr(month)) loadMonth();
+  if (view === "settings") fitSettingsFrame($("settingsFrame").contentDocument?.querySelector(".settings-shell"));
+}
+
+function fitSettingsFrame(shell) {
+  if (shell?.offsetHeight) $("settingsFrame").style.height = shell.offsetHeight + "px";
+}
+
+function validTenant(value) {
+  return /^[a-z\d][a-z\d-]{0,62}$/i.test(value);
+}
+
+function showSetup() {
+  if ($("setupForm")) return;
+  setVisible("dateNav", false);
+  setVisible("notice", false);
+  setVisible("dailyContent", false);
+  $("state").className = "setup";
+  $("state").setAttribute("aria-live", "off");
+  $("state").removeAttribute("aria-busy");
+  $("state").replaceChildren($("setupTemplate").content.cloneNode(true));
+  setVisible("state", true);
+  $("setupTenant").value = settings.subdomain || defaultTenant;
+  $("setupForm").addEventListener("submit", connect);
+}
+
+async function connect(event) {
+  event.preventDefault();
+  const tenant = $("setupTenant").value.trim().toLowerCase();
+  if (!validTenant(tenant)) {
+    $("setupTenant").reportValidity();
     return;
   }
-  const y = selected.getFullYear();
-  const m = selected.getMonth() + 1;
-  const key = `${y}-${m}`;
-  if (monthLoadedKey === key) return; // already showing this month
-
-  panel.innerHTML = `<div class="mloading">Loading month…</div>`;
-  try {
-    const [cal, ins] = await Promise.all([
-      fetchCalendar(subdomain, empId, y, m),
-      fetchInsights(subdomain, empId, monthStartStr(selected)).catch(() => null),
-    ]);
-    renderMonth(cal, ins);
-    monthLoadedKey = key;
-  } catch (e) {
-    monthLoadedKey = null;
-    panel.innerHTML = `<div class="mloading">Couldn't load month${
-      e.code === 401 ? " — sign in" : ""
-    }.</div>`;
+  const user = $("setupUser").value.trim();
+  const pass = $("setupPass").value;
+  if (event.submitter === $("setupManual") || (!user && !pass)) {
+    await chrome.storage.local.set({ subdomain: tenant });
+    openPortal(tenant);
+    return;
   }
-}
-
-// --- First-run setup ------------------------------------------------------
-// Defaults to the mavenvista tenant; the subdomain stays editable in Settings.
-const DEFAULT_SUBDOMAIN = "mavenvista";
-
-async function showSetup() {
-  stopTick();
-  hideNotice();
-  closeMonth();
-  $("main").classList.add("hidden");
-
-  const el = $("state");
-  el.className = "state setup setup-center";
-  el.classList.remove("hidden");
-  el.innerHTML =
-    `<div class="setup-logo"><span class="dotmark"></span></div>` +
-    `<div class="setup-title">greytHR Time Remaining</div>` +
-    `<div class="setup-desc">Sign in to connect your account and see your time left today.</div>` +
-    `<input id="setupUser" class="setup-input" type="text" placeholder="Employee no. or email" autocomplete="username" spellcheck="false" />` +
-    `<input id="setupPass" class="setup-input" type="password" placeholder="greytHR password" autocomplete="current-password" />` +
-    `<button id="setupConnect" class="btn setup-btn">Connect</button>` +
-    `<div class="setup-hint" id="setupHint">Saved only on this device. We sign you in automatically in a background tab — this popup updates when it's done.</div>` +
-    `<a id="setupManual" class="setup-manual">Prefer to sign in yourself? Open greytHR</a>`;
-
-  $("setupConnect").addEventListener("click", onConnect);
-  $("setupManual").addEventListener("click", openPortal);
-  $("setupPass").addEventListener("keydown", (e) => {
-    if (e.key === "Enter") onConnect();
-  });
-  $("setupUser").focus();
-}
-
-async function onConnect() {
-  const user = ($("setupUser").value || "").trim();
-  const pass = $("setupPass").value || "";
-  const { subdomain } = await chrome.storage.local.get("subdomain");
-  const sub = subdomain || DEFAULT_SUBDOMAIN;
-
-  // Nothing typed → fall back to opening greytHR for a manual sign-in.
-  if (!user && !pass) return openPortal();
   if (!user || !pass) {
+    text("setupHint", "Enter both your login and password, or sign in manually.");
     (!user ? $("setupUser") : $("setupPass")).focus();
     return;
   }
-
-  // Save creds + enable auto-login (reset any prior failure backoff), then ask
-  // the background worker to open the login page and sign in automatically.
-  await chrome.storage.local.set({
-    subdomain: sub,
-    gtUser: user,
-    gtPass: pass,
-    autoLogin: true,
-    autoLoginFailCount: 0,
-  });
+  $("setupConnect").disabled = true;
+  text("setupConnect", "Connecting…");
+  text("setupHint", "Signing you in… this popup updates when your account is linked.");
+  await chrome.storage.local.set({ subdomain: tenant, gtUser: user, gtPass: pass, autoLogin: true, autoLoginFailCount: 0 });
   await chrome.storage.local.remove("autoLoginLastAttempt");
-
-  const btn = $("setupConnect");
-  if (btn) {
-    btn.disabled = true;
-    btn.textContent = "Connecting…";
-  }
-  const hint = $("setupHint");
-  if (hint) {
-    hint.style.color = "";
-    hint.textContent = "Signing you in… this popup will update automatically.";
-  }
-
   try {
-    await chrome.runtime.sendMessage({ type: "GT_START_AUTOLOGIN", subdomain: sub });
+    await chrome.runtime.sendMessage({ type: "GT_START_AUTOLOGIN", subdomain: tenant });
   } catch {
-    // Background asleep/unavailable — open the login page directly; the content
-    // script fills it because credentials are now saved.
-    chrome.tabs.create({ url: `https://${sub}.greythr.com/`, active: false });
+    chrome.tabs.create({ url: "https://" + tenant + ".greythr.com/", active: false });
   }
 }
 
-async function openPortal(e) {
-  if (e) e.preventDefault();
-  const { subdomain } = await chrome.storage.local.get("subdomain");
-  const sub = subdomain || "mavenvista";
-  chrome.tabs.create({
-    url: `https://${sub}.greythr.com/v3/portal/ess/attendance/attendance-info`,
-  });
+function openPortal(tenant = settings.subdomain) {
+  const host = validTenant(tenant || "") ? tenant : defaultTenant;
+  return chrome.tabs.create({ url: "https://" + host + ".greythr.com/v3/portal/ess/attendance/attendance-info" });
 }
 
-$("prevDay").addEventListener("click", () => shiftDay(-1));
-$("nextDay").addEventListener("click", () => shiftDay(1));
-$("dateLabel").addEventListener("click", () => {
-  selected = startOfDay(new Date());
-  load();
+$("prevDay").addEventListener("click", () => changeDay(-1));
+$("nextDay").addEventListener("click", () => changeDay(1));
+$("jumpToday").addEventListener("click", () => {
+  if (selectedDay !== todayStr()) {
+    selectedDay = todayStr();
+    loadDay();
+    $("dateLabel").focus({ preventScroll: true });
+  }
 });
-// If the background refresh (or a fresh login) warms the cache while the popup
-// is open, pick it up live without the user doing anything.
+$("prevMonth").addEventListener("click", () => changeMonth(-1));
+$("nextMonth").addEventListener("click", () => changeMonth(1));
+$("todayTab").addEventListener("click", () => {
+  selectedDay = todayStr();
+  setView("today");
+});
+$("monthTab").addEventListener("click", () => {
+  if (!loadedMonth) {
+    month = dateFromKey(monthStartStr(dateFromKey(selectedDay)));
+    selectedMonthDay = selectedDay;
+  }
+  setView("month");
+});
+$("settingsTab").addEventListener("click", () => setView("settings"));
+$("refresh").addEventListener("click", () => {
+  if (currentView === "month") loadMonth();
+  else loadDay();
+});
+$("openPortal").addEventListener("click", (event) => {
+  event.preventDefault();
+  openPortal();
+});
+$("metricButton").addEventListener("click", () => {
+  const modes = selectedDay === todayStr() ? liveModes : pastModes;
+  const current = modes.includes(centerKey) ? modes.indexOf(centerKey) : 0;
+  centerKey = modes[(current + 1) % modes.length];
+  chrome.storage.local.set({ centerKey });
+  renderDay();
+});
+$("settingsFrame").addEventListener("load", () => {
+  settingsObserver?.disconnect();
+  const shell = $("settingsFrame").contentDocument?.querySelector(".settings-shell");
+  if (shell) {
+    fitSettingsFrame(shell);
+    settingsObserver = new ResizeObserver(() => fitSettingsFrame(shell));
+    settingsObserver.observe(shell);
+  }
+});
+
+matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => {
+  applyTheme(settings.theme, settings.accent, settings.colors);
+});
+
+const settingKeys = [
+  "theme", "accent", "colors", "subdomain", "empId", "requiredMinutes", "leaveMinutes",
+  "headsUpMinutes", "notificationsEnabled", "badgeEnabled", "centerKey", "lastBgRunAt", "lastBgStatus",
+];
+
 chrome.storage.onChanged.addListener((changes, area) => {
   if (area !== "local") return;
-  if (changes.theme || changes.accent || changes.colors) applyStoredTheme();
-  if (changes.lastBgRunAt || changes.lastBgStatus) refreshBgStatus();
-  // Auto-login from the setup screen failed → re-enable Connect with an error.
-  if (changes.autoLoginFailCount) {
-    const nv = changes.autoLoginFailCount.newValue || 0;
-    const ov = changes.autoLoginFailCount.oldValue || 0;
-    const btn = $("setupConnect");
-    if (btn && nv > ov) {
-      btn.disabled = false;
-      btn.textContent = "Connect";
-      const hint = $("setupHint");
-      if (hint) {
-        hint.textContent = "Sign-in failed — check your username and password, then try again.";
-        hint.style.color = "var(--red)";
-      }
-    }
+  const wasLinked = linked();
+  for (const key of settingKeys) {
+    if (changes[key]) settings[key] = changes[key].newValue;
   }
-  // Employee ID just got detected (e.g. right after first-time sign-in) → link now.
-  if (changes.empId && changes.empId.newValue && !changes.empId.oldValue) {
-    load();
+  if (changes.autoLoginFailCount && $("setupConnect") &&
+      changes.autoLoginFailCount.newValue > (changes.autoLoginFailCount.oldValue || 0)) {
+    $("setupConnect").disabled = false;
+    text("setupConnect", "Connect & start tracking");
+    text("setupHint", "Sign-in failed. Check your login and password, then try again.");
+  }
+  if (!wasLinked && linked()) {
+    $("state").setAttribute("aria-live", "polite");
+    paintShell();
+    return setView("today");
+  }
+  if (wasLinked && (changes.subdomain || changes.empId)) {
+    ++dailyRequest;
+    ++monthRequest;
+    ++previewRequest;
+    loadedDay = undefined;
+    loadedMonth = undefined;
+    dailyData = undefined;
+    liveData = undefined;
+    dailySyncAt = undefined;
+    paintShell();
+    if (!linked() || currentView === "today") return setView("today");
+    if (currentView === "month") return loadMonth();
     return;
   }
-  if (!changes.cache) return;
-  const c = changes.cache.newValue && changes.cache.newValue[dateKey(selected)];
-  if (c && computeAttendance(c.data, 1).hasData) {
-    lastData = c.data;
-    hideNotice();
-    render();
+  if (settingKeys.some((key) => changes[key])) paintShell();
+  const newCache = changes.cache?.newValue;
+  const cachedToday = newCache?.[todayStr()];
+  if (cachedToday && cachedToday.at !== changes.cache.oldValue?.[todayStr()]?.at) {
+    liveData = computeAttendance(cachedToday.data, 1).hasData ? cachedToday.data : undefined;
+    dailySyncAt = cachedToday.at;
+  }
+  const cached = newCache?.[selectedDay];
+  if (cached && cached.at !== changes.cache.oldValue?.[selectedDay]?.at && linked()) {
+    dailyStale = false;
+    setDayData(cached.data);
   }
 });
 
-$("ringBtn").addEventListener("click", () => {
-  if (!lastData) return;
-  const modes = currentModes(isToday(selected));
-  const i = modes.indexOf(centerKey);
-  centerKey = modes[(i + 1) % modes.length];
-  chrome.storage.local.set({ centerKey });
-  render();
-});
+async function init() {
+  settings = await get(settingKeys);
+  centerKey = settings.centerKey || centerKey;
+  const cache = await loadCache();
+  const cachedToday = cache[todayStr()];
+  if (cachedToday && computeAttendance(cachedToday.data, 1).hasData) liveData = cachedToday.data;
+  paintShell();
+  setView("today");
+  setInterval(() => {
+    updateBadgePreview();
+    paintSync();
+    if (currentView === "today" && selectedDay === todayStr()) renderDay();
+  }, 1000);
+}
 
-$("monthToggle").addEventListener("click", () => {
-  const willOpen = $("monthPanel").classList.contains("hidden");
-  if (willOpen) {
-    $("monthToggle").classList.add("open");
-    $("app").classList.add("month-open");
-    $("monthToggle").querySelector("span").textContent = "Back to day view";
-    loadMonth();
-    window.scrollTo(0, 0);
-  } else {
-    closeMonth();
-  }
-});
-
-$("refresh").addEventListener("click", load);
-$("openPortal").addEventListener("click", openPortal);
-$("openOptions").addEventListener("click", (e) => {
-  e.preventDefault();
-  chrome.runtime.openOptionsPage();
-});
-
-load();
+init();

@@ -1,252 +1,132 @@
-<!DOCTYPE html>
-<html>
-  <head>
-    <meta charset="utf-8" />
-    <title>greytHR Time Remaining — Settings</title>
-    <style>
-      :root {
-        --ink: #0f172a; --muted: #64748b; --line: #e2e8f0;
-        --blue: #3b82f6; --indigo: #6366f1;
-        --green: #22c55e; --amber: #f59e0b; --red: #ef4444;
-        --bg: #ffffff; --card: #f7f9fc;
-      }
-      :root[data-theme="dark"] {
-        --ink: #f1f5f9; --muted: #94a3b8; --line: #1e293b;
-        --bg: #0d1420; --card: #16202e;
-      }
-      body {
-        font-family: -apple-system, "Segoe UI", Roboto, sans-serif;
-        max-width: 440px;
-        margin: 0 auto;
-        padding: 48px 24px;
-        color: var(--ink);
-        background: var(--bg);
-        -webkit-font-smoothing: antialiased;
-      }
-      .brand {
-        display: flex; align-items: center; gap: 8px;
-        font-size: 13px; font-weight: 700; color: var(--muted);
-        margin-bottom: 6px;
-      }
-      .dotmark {
-        width: 10px; height: 10px; border-radius: 50%;
-        background: linear-gradient(135deg, var(--blue), var(--indigo));
-      }
-      h1 { font-size: 21px; margin: 0 0 28px; letter-spacing: -0.4px; }
-      label { display: block; margin: 22px 0 6px; font-size: 13px; font-weight: 600; }
-      .hint { font-size: 12px; color: var(--muted); margin-top: 5px; line-height: 1.5; }
-      code {
-        background: var(--card); padding: 1px 5px; border-radius: 4px; font-size: 12px;
-      }
-      input {
-        width: 100%;
-        padding: 10px 12px;
-        border: 1px solid var(--line);
-        border-radius: 9px;
-        font-size: 14px;
-        background: var(--bg);
-        color: var(--ink);
-        transition: border-color 0.15s, box-shadow 0.15s;
-      }
-      input:focus {
-        outline: none;
-        border-color: var(--blue);
-        box-shadow: 0 0 0 3px rgba(59, 130, 246, 0.15);
-      }
-      .req { display: flex; align-items: center; gap: 8px; }
-      .req input { width: 74px; text-align: center; }
-      .req span { color: var(--muted); font-size: 14px; }
-      button {
-        margin-top: 28px;
-        padding: 11px 22px;
-        border: none;
-        border-radius: 9px;
-        background: linear-gradient(135deg, var(--blue), var(--indigo));
-        color: #fff;
-        font-size: 14px;
-        font-weight: 600;
-        cursor: pointer;
-        box-shadow: 0 4px 12px rgba(59, 130, 246, 0.28);
-        transition: transform 0.12s, box-shadow 0.15s;
-      }
-      button:hover { transform: translateY(-1px); box-shadow: 0 6px 16px rgba(59, 130, 246, 0.38); }
-      button:active { transform: translateY(0); }
-      #saved { margin-left: 12px; color: var(--green); font-size: 13px; font-weight: 600; }
-      .reset-link { font-size: 12px; color: var(--blue); cursor: pointer; }
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>greytHR Time Remaining — Settings</title>
+  <link rel="stylesheet" href="popup.css">
+</head>
+<body>
+  <svg class="hidden" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
+    <symbol id="i-eyedropper" viewBox="0 0 24 24">
+      <path d="m14 5 5 5m-7-2 4 4M4 20l4-1 11-11a2.8 2.8 0 0 0-4-4L4 15l-1 4z"/>
+    </symbol>
+  </svg>
+  <main class="settings-shell stack">
+    <header id="settingsHeading" class="brand">
+      <span class="brand-mark" aria-hidden="true">◷</span>
+      <h1>greytHR settings</h1>
+    </header>
+    <form id="settingsForm" class="stack">
+      <section class="card settings-card" aria-labelledby="scheduleHeading">
+        <h2 id="scheduleHeading">Work schedule</h2>
+        <div class="field-grid">
+          <div class="field">
+            <span id="requiredLabel" class="field-label">Required hours</span>
+            <div class="req" role="group" aria-labelledby="requiredLabel">
+              <input id="hours" type="number" min="0" max="24" aria-label="Required hours"> <span>h</span>
+              <input id="minutes" type="number" min="0" max="59" aria-label="Required minutes"> <span>m</span>
+            </div>
+          </div>
+          <label class="field" for="leaveTime">Earliest leave <input id="leaveTime" type="time" required></label>
+        </div>
+        <small>Required hours exclude breaks.</small>
+      </section>
 
-      /* Theme segmented control */
-      .seg { display: inline-flex; background: var(--card); border-radius: 10px; padding: 3px; gap: 2px; }
-      .seg button {
-        margin: 0; padding: 7px 16px; border-radius: 8px; background: none;
-        color: var(--muted); box-shadow: none; font-size: 13px; font-weight: 600;
-      }
-      .seg button:hover { transform: none; box-shadow: none; color: var(--ink); }
-      .seg button.active { background: linear-gradient(135deg, var(--blue), var(--indigo)); color: #fff; }
+      <section class="card settings-card" aria-labelledby="notificationsHeading">
+        <h2 id="notificationsHeading">Notifications &amp; badge</h2>
+        <label class="switch-row" for="notificationsEnabled">
+          <span>Desktop reminders<small>Ready-to-leave, heads-up, and break alerts.</small></span>
+          <input id="notificationsEnabled" class="switch" type="checkbox" role="switch">
+        </label>
+        <div id="notifyPermState" class="subtle error-text" role="status"></div>
+        <label class="field" for="headsUp">Heads-up before leave
+          <span class="req"><input id="headsUp" type="number" min="0" max="120"> min</span>
+        </label>
+        <label class="switch-row" for="badgeEnabled">
+          <span>Toolbar countdown badge</span>
+          <input id="badgeEnabled" class="switch" type="checkbox" role="switch">
+        </label>
+      </section>
 
-      /* Accent swatches */
-      .swatches { display: flex; gap: 10px; }
-      .swatch {
-        width: 30px; height: 30px; border-radius: 50%; cursor: pointer; padding: 0; margin: 0;
-        border: 2px solid transparent; box-shadow: none; transition: transform 0.12s;
-      }
-      .swatch:hover { transform: scale(1.1); box-shadow: none; }
-      .swatch.active { border-color: var(--ink); }
+      <section class="card settings-card" aria-labelledby="appearanceHeading">
+        <h2 id="appearanceHeading">Appearance</h2>
+        <div class="segments" id="themeSeg" aria-label="Color theme">
+          <button type="button" data-theme-val="auto">Auto</button>
+          <button type="button" data-theme-val="light">Light</button>
+          <button type="button" data-theme-val="dark">Dark</button>
+        </div>
+        <span class="field-label">Accent &amp; status</span>
+        <div class="accent-row">
+          <div class="swatches" id="accentSwatches" aria-label="Accent presets"></div>
+          <span class="color-picker">
+            <svg class="icon" aria-hidden="true"><use href="#i-eyedropper"/></svg>
+            <input type="color" id="accentCustom" aria-label="Custom accent color" title="Custom accent color">
+          </span>
+        </div>
+        <details>
+          <summary>Status colors</summary>
+          <div class="state-colors">
+            <label>
+              <span class="color-picker">
+                <svg class="icon" aria-hidden="true"><use href="#i-eyedropper"/></svg>
+                <input type="color" id="colDone">
+              </span>
+              Ready
+            </label>
+            <label>
+              <span class="color-picker">
+                <svg class="icon" aria-hidden="true"><use href="#i-eyedropper"/></svg>
+                <input type="color" id="colWaiting">
+              </span>
+              Waiting
+            </label>
+            <label>
+              <span class="color-picker">
+                <svg class="icon" aria-hidden="true"><use href="#i-eyedropper"/></svg>
+                <input type="color" id="colOver">
+              </span>
+              Over break
+            </label>
+            <button type="button" id="resetColors" class="text-button">Reset status colors</button>
+          </div>
+        </details>
+      </section>
 
-      /* Colour inputs (wheel + status pickers) — keep them small & round, not
-         full-width like the text inputs. */
-      input[type="color"] {
-        -webkit-appearance: none; appearance: none;
-        width: 34px; height: 34px; padding: 0; margin: 0;
-        border: none; border-radius: 50%; background: none; cursor: pointer;
-        box-shadow: none; transition: transform 0.12s;
-      }
-      input[type="color"]:hover { transform: scale(1.08); }
-      input[type="color"]:focus { outline: none; box-shadow: none; }
-      input[type="color"]::-webkit-color-swatch-wrapper { padding: 0; }
-      input[type="color"]::-webkit-color-swatch { border: 2px solid var(--line); border-radius: 50%; }
-
-      .accent-row { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; }
-      .accent-div { width: 1px; height: 26px; background: var(--line); }
-      .wheel { display: inline-flex; align-items: center; position: relative; }
-      .wheel::after {
-        content: "＋"; position: absolute; inset: 0; display: flex;
-        align-items: center; justify-content: center; color: #fff; font-size: 15px;
-        pointer-events: none; text-shadow: 0 1px 2px rgba(0,0,0,0.35);
-      }
-
-      details.adv { margin-top: 18px; }
-      details.adv summary {
-        cursor: pointer; font-size: 13px; font-weight: 600; color: var(--muted);
-        list-style: none;
-      }
-      details.adv summary::-webkit-details-marker { display: none; }
-      details.adv summary::before { content: "▸  "; }
-      details.adv[open] summary::before { content: "▾  "; }
-      .statecolors { display: flex; gap: 18px; margin-top: 14px; flex-wrap: wrap; }
-      .sc {
-        display: inline-flex; align-items: center; gap: 8px; margin: 0;
-        font-size: 12px; font-weight: 600; color: var(--muted);
-      }
-      .reset-link {
-        display: inline-block; margin-top: 14px; font-size: 12px;
-        color: var(--blue); cursor: pointer; text-decoration: none;
-      }
-      .reset-link:hover { text-decoration: underline; }
-
-      /* Live preview — reflects the CSS vars applyTheme sets, so it updates
-         instantly as you pick colours. */
-      .preview {
-        display: flex; align-items: center; gap: 16px;
-        margin-top: 18px; padding: 12px 14px;
-        background: var(--card); border-radius: 12px;
-      }
-      .pv-ring {
-        width: 40px; height: 40px; border-radius: 50%; flex: none; position: relative;
-        background: linear-gradient(135deg, var(--blue), var(--indigo));
-      }
-      .pv-ring::after {
-        content: ""; position: absolute; inset: 8px; border-radius: 50%; background: var(--card);
-      }
-      .pv-legend { display: flex; flex-wrap: wrap; gap: 8px 14px; font-size: 11px; color: var(--muted); }
-      .pv-legend span { display: inline-flex; align-items: center; gap: 5px; }
-      .pv-dot { width: 12px; height: 12px; border-radius: 50%; display: inline-block; }
-      .pv-accent { background: linear-gradient(135deg, var(--blue), var(--indigo)); }
-      .pv-done { background: var(--green); }
-      .pv-wait { background: var(--amber); }
-      .pv-over { background: var(--red); }
-    </style>
-  </head>
-  <body>
-    <div class="brand"><span class="dotmark"></span><span>greytHR</span></div>
-    <h1>Time Remaining — Settings</h1>
-
-    <label>Appearance</label>
-    <div class="seg" id="themeSeg">
-      <button data-theme-val="auto">Auto</button>
-      <button data-theme-val="light">Light</button>
-      <button data-theme-val="dark">Dark</button>
-    </div>
-    <div class="hint">Auto follows your system. Changes preview instantly.</div>
-
-    <label>Accent color</label>
-    <div class="accent-row">
-      <div class="swatches" id="accentSwatches"></div>
-      <span class="accent-div"></span>
-      <label class="wheel" title="Pick any color">
-        <input type="color" id="accentCustom" />
-      </label>
-    </div>
-    <div class="hint">Pick a preset or use the wheel for any color.</div>
-
-    <details class="adv">
-      <summary>Advanced: status colors</summary>
-      <div class="statecolors">
-        <label class="sc"><input type="color" id="colDone" /><span>Done / ready</span></label>
-        <label class="sc"><input type="color" id="colWaiting" /><span>Waiting / break</span></label>
-        <label class="sc"><input type="color" id="colOver" /><span>Over break</span></label>
+      <section class="card settings-card" aria-labelledby="accountHeading">
+        <div class="row">
+          <h2 id="accountHeading">greytHR account</h2>
+          <span id="accountStatus" class="pill"></span>
+        </div>
+        <div class="field-grid">
+          <label class="field" for="subdomain">Subdomain
+            <input id="subdomain" type="text" placeholder="mavenvista" pattern="[A-Za-z0-9][A-Za-z0-9\-]{0,62}" spellcheck="false">
+          </label>
+          <label class="field" for="empId">Employee ID
+            <input id="empId" type="text" placeholder="Auto-detected" spellcheck="false">
+          </label>
+        </div>
+        <label class="switch-row" for="autoLogin">
+          <span>Auto re-login on expiry<small>Login details are saved in this browser.</small></span>
+          <input id="autoLogin" class="switch" type="checkbox" role="switch">
+        </label>
+        <label class="field" for="gtUser">ESS username
+          <input id="gtUser" type="text" placeholder="Employee no. or email" autocomplete="username">
+        </label>
+        <label class="field" for="gtPass">ESS password
+          <input id="gtPass" type="password" placeholder="greytHR password" autocomplete="current-password">
+        </label>
+        <div class="row">
+          <button id="clearCreds" type="button" class="text-button">Forget saved login</button>
+          <small id="credState"></small>
+        </div>
+      </section>
+      <div class="row settings-actions">
+        <span id="saved" role="status"></span>
+        <button id="save" class="primary" type="submit">Save settings</button>
       </div>
-      <a id="resetColors" class="reset-link">Reset status colors</a>
-    </details>
-
-    <div class="preview" title="Live preview">
-      <span class="pv-ring"></span>
-      <div class="pv-legend">
-        <span><i class="pv-dot pv-accent"></i>Accent</span>
-        <span><i class="pv-dot pv-done"></i>Done</span>
-        <span><i class="pv-dot pv-wait"></i>Waiting</span>
-        <span><i class="pv-dot pv-over"></i>Over</span>
-      </div>
-    </div>
-
-    <label>Required working hours per day</label>
-    <div class="req">
-      <input type="number" id="hours" min="0" max="24" /> <span>h</span>
-      <input type="number" id="minutes" min="0" max="59" /> <span>m</span>
-    </div>
-    <div class="hint">Net worked time target (breaks excluded). Default 8h 30m.</div>
-
-    <label>Earliest leave time</label>
-    <input type="time" id="leaveTime" />
-    <div class="hint">You can't leave before this, even if your hours are done. Default 7:00 PM. Break time = the slack between your arrival + required hours and this time.</div>
-
-    <label class="autologin-row" style="display:flex;align-items:center;gap:8px;margin-top:22px;font-weight:600;font-size:13px;">
-      <input type="checkbox" id="notificationsEnabled" style="width:auto;" />
-      <span>Enable desktop notifications</span>
-    </label>
-    <div class="hint">Leave-ready, heads-up, and back-from-break alerts. Turn off to go fully silent.</div>
-    <div id="notifyPermState" class="hint" style="margin-top:4px;"></div>
-
-    <label>Heads-up before leave (minutes)</label>
-    <input type="number" id="headsUp" min="0" max="120" />
-    <div class="hint">Get a "almost there" notification this many minutes before you can leave. Set 0 to turn it off. Default 10.</div>
-
-    <label>greytHR subdomain</label>
-    <input type="text" id="subdomain" placeholder="mavenvista" />
-    <div class="hint">The part before <code>.greythr.com</code>. Auto-detected when you visit the portal.</div>
-
-    <label>Employee ID</label>
-    <input type="text" id="empId" placeholder="auto-detected" />
-    <div class="hint">Detected automatically from the portal. Override only if needed.</div>
-
-    <label>ESS login — automatic re-login</label>
-    <input type="text" id="gtUser" placeholder="Employee no. or email" autocomplete="username" />
-    <div style="height:8px"></div>
-    <input type="password" id="gtPass" placeholder="greytHR password" autocomplete="current-password" />
-    <div class="hint">Saved <b>only on this device</b> (browser local storage, never synced or sent anywhere except the greytHR login page). When your session expires, the extension opens the login page in a background tab, signs you in, and closes the tab.</div>
-    <label class="autologin-row" style="display:flex;align-items:center;gap:8px;margin-top:10px;font-weight:600;font-size:13px;">
-      <input type="checkbox" id="autoLogin" style="width:auto;" />
-      <span>Automatically sign me back in when the session expires</span>
-    </label>
-    <div>
-      <a id="clearCreds" class="reset-link" style="cursor:pointer;">Forget saved login</a>
-      <span id="credState" class="hint" style="margin-left:8px;"></span>
-    </div>
-
-    <div>
-      <button id="save">Save</button>
-      <span id="saved"></span>
-    </div>
-
-    <script type="module" src="options.js"></script>
-  </body>
+    </form>
+  </main>
+  <script type="module" src="options.js"></script>
+</body>
 </html>

@@ -1,83 +1,130 @@
-<!DOCTYPE html>
-<html>
-  <head>
-    <meta charset="utf-8" />
-    <link rel="stylesheet" href="popup.css" />
-  </head>
-  <body>
-    <div id="app">
-      <div class="topbar">
-        <div class="brand">
-          <span class="dotmark"></span>
-          <span>greytHR</span>
-        </div>
-        <div class="datenav">
-          <button id="prevDay" class="nav" title="Previous day">‹</button>
-          <button id="dateLabel" class="datelabel" title="Jump to today">Today</button>
-          <button id="nextDay" class="nav" title="Next day">›</button>
-        </div>
-        <button id="refresh" class="icon" title="Refresh">⟳</button>
+<!doctype html>
+<html lang="en" class="popup-page">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>greytHR Time Remaining</title>
+  <link rel="stylesheet" href="popup.css">
+</head>
+<body>
+  <svg class="hidden" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
+    <symbol id="i-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></symbol>
+    <symbol id="i-calendar" viewBox="0 0 24 24"><rect x="4" y="6" width="16" height="15" rx="2"/><path d="M8 3v6m8-6v6M4 11h16"/></symbol>
+    <symbol id="i-today" viewBox="0 0 24 24"><rect x="4" y="6" width="16" height="15" rx="2"/><path d="M8 3v6m8-6v6M4 11h16"/><circle cx="12" cy="16" r="1.5" fill="currentColor" stroke="none"/></symbol>
+    <symbol id="i-refresh" viewBox="0 0 24 24"><path d="M20 8a8 8 0 1 0 0 8m0-13v5h-5"/></symbol>
+    <symbol id="i-settings" viewBox="0 0 24 24"><path d="M4 7h16M4 17h16"/><circle cx="9" cy="7" r="2" fill="var(--card)"/><circle cx="15" cy="17" r="2" fill="var(--card)"/></symbol>
+    <symbol id="i-left" viewBox="0 0 24 24"><path d="m14 6-6 6 6 6"/></symbol>
+    <symbol id="i-right" viewBox="0 0 24 24"><path d="m10 6 6 6-6 6"/></symbol>
+    <symbol id="i-external" viewBox="0 0 24 24"><path d="M13 5h6v6m0-6-8 8m6 0v6H5V7h6"/></symbol>
+    <symbol id="i-bell" viewBox="0 0 24 24"><path d="M9 19a3 3 0 0 0 6 0M5 16h14l-2-3V9A5 5 0 0 0 7 9v4z"/></symbol>
+  </svg>
+
+  <div id="app" class="shell">
+    <header class="topbar">
+      <div class="brand">
+        <span class="brand-mark"><svg class="icon"><use href="#i-clock"/></svg></span>
+        <div><strong id="brandName">greytHR</strong><small id="tenant" hidden></small></div>
       </div>
+      <span id="headerBadge" class="header-badge mono" hidden></span>
+      <span id="setupBadge" class="pill" hidden>Setup</span>
+      <button id="refresh" class="icon-button" type="button" aria-label="Refresh attendance"><svg class="icon"><use href="#i-refresh"/></svg></button>
+    </header>
 
-      <div id="notice" class="notice hidden"></div>
+    <nav id="navigation" class="segments view-tabs" aria-label="Extension views">
+      <button id="todayTab" type="button" aria-pressed="true" aria-controls="todayView"><svg class="icon"><use href="#i-clock"/></svg>Today</button>
+      <button id="monthTab" type="button" aria-pressed="false" aria-controls="monthView"><svg class="icon"><use href="#i-calendar"/></svg>Month</button>
+      <button id="settingsTab" type="button" aria-pressed="false" aria-controls="settingsView"><svg class="icon"><use href="#i-settings"/></svg>Settings</button>
+    </nav>
 
-      <div id="state" class="state hidden"></div>
-
-      <div id="main" class="hidden">
-        <div class="ringwrap" id="ringBtn" title="Tap to switch view">
-          <svg viewBox="0 0 120 120" class="ring">
-            <defs>
-              <linearGradient id="grad" x1="0" y1="0" x2="1" y2="1">
-                <stop class="g1" offset="0%" stop-color="#3b82f6" />
-                <stop class="g2" offset="100%" stop-color="#6366f1" />
-              </linearGradient>
-            </defs>
-            <circle class="ring-bg" cx="60" cy="60" r="52" />
-            <circle id="ringFg" class="ring-fg" cx="60" cy="60" r="52" />
-          </svg>
-          <div class="ringcenter">
-            <div class="ringlabel" id="centerLabel">left</div>
-            <div class="ringvalue" id="centerValue">--</div>
-            <div class="pill" id="statusPill">--</div>
-            <div class="dots" id="modeDots"></div>
+    <main id="viewScroller" class="view-scroller" tabindex="0" aria-label="Tracker content">
+      <section id="todayView" class="stack view" aria-label="Daily attendance">
+        <div id="dateNav" class="date-nav">
+          <button id="prevDay" type="button" class="icon-button" aria-label="Previous day"><svg class="icon"><use href="#i-left"/></svg></button>
+          <div class="date-heading">
+            <time id="dateLabel" tabindex="-1"></time>
+            <span id="todayBadge" class="pill" hidden>Today</span>
+            <button id="jumpToday" type="button" class="icon-button date-reset" aria-label="Back to today" title="Back to today" hidden><svg class="icon"><use href="#i-today"/></svg></button>
           </div>
+          <button id="nextDay" type="button" class="icon-button" aria-label="Next day"><svg class="icon"><use href="#i-right"/></svg></button>
         </div>
-
-        <div class="stats">
-          <div class="stat">
-            <span class="statlabel">Worked</span>
-            <b id="worked">--</b>
-          </div>
-          <div class="stat">
-            <span class="statlabel" id="lblB">Break left</span>
-            <b id="statB">--</b>
-          </div>
-          <div class="stat">
-            <span class="statlabel" id="lblC">Leave at</span>
-            <b id="statC">--</b>
-          </div>
-          <div class="stat">
-            <span class="statlabel">First in</span>
-            <b id="firstIn">--</b>
-          </div>
+        <div id="notice" class="notice" role="status" hidden></div>
+        <section id="state" class="card state" aria-live="polite" hidden></section>
+        <div id="dailyContent" class="stack" hidden>
+          <section class="card hero">
+            <div class="row"><span id="statusPill" class="pill"></span><span id="shiftTarget" class="subtle"></span></div>
+            <div class="row hero-values">
+              <button id="metricButton" type="button" class="metric-cycle" title="Switch countdown metric">
+                <span id="centerLabel" class="subtle"></span>
+                <strong id="centerValue" class="countdown mono"></strong>
+                <span id="modeDots" class="mode-dots" aria-hidden="true"></span>
+              </button>
+              <div class="leave"><span id="leaveLabel" class="subtle"></span><strong id="leaveAt" class="mono"></strong></div>
+            </div>
+            <div id="workProgress" class="progress" role="progressbar" aria-label="Required work completed" aria-valuemin="0" aria-valuemax="100">
+              <span id="workedBar"></span><span id="breakBar"></span>
+            </div>
+            <div class="row progress-caption mono"><span id="progressStart"></span><span id="progressLabel"></span><span id="progressEnd"></span></div>
+          </section>
+          <section class="metric-grid" aria-label="Daily time metrics">
+            <div class="card tile"><span>Worked</span><strong id="worked" class="mono"></strong><small id="workedDetail"></small></div>
+            <div class="card tile"><span id="breakLabel"></span><strong id="breakValue" class="mono"></strong><small id="breakDetail"></small></div>
+            <div class="card tile"><span>First clock-in</span><strong id="firstIn" class="mono"></strong><small id="firstDetail"></small></div>
+            <div class="card tile"><span id="extraLabel"></span><strong id="extraValue" class="mono"></strong><small id="extraDetail"></small></div>
+          </section>
+          <section id="swipes" class="card stack">
+            <header class="row"><h2>Swipes</h2><span id="swipeSummary" class="subtle"></span></header>
+            <div id="timeline" class="timeline"></div>
+          </section>
         </div>
+      </section>
 
-        <div class="tl-head hidden" id="tlHead">Swipes</div>
-        <div class="timeline" id="timeline"></div>
+      <section id="monthView" class="stack view" aria-label="Monthly attendance" hidden>
+        <div class="date-nav">
+          <button id="prevMonth" type="button" class="icon-button" aria-label="Previous month"><svg class="icon"><use href="#i-left"/></svg></button>
+          <strong id="monthLabel"></strong>
+          <button id="nextMonth" type="button" class="icon-button" aria-label="Next month"><svg class="icon"><use href="#i-right"/></svg></button>
+        </div>
+        <div id="monthPanel" class="stack"></div>
+      </section>
 
-        <button id="monthToggle" class="monthtoggle">
-          <span>Month overview</span>
-          <span class="chev" id="chev">▸</span>
-        </button>
-        <div id="monthPanel" class="monthpanel hidden"></div>
-      </div>
+      <section id="settingsView" class="view" aria-label="Settings" hidden>
+        <iframe id="settingsFrame" title="greytHR settings"></iframe>
+      </section>
+    </main>
 
-      <div class="footer">
-        <a id="openPortal" href="#">Open greytHR ↗</a>
-        <a id="openOptions" href="#">Settings</a>
-      </div>
-      <div id="bgStatus" class="bgstatus"></div>
+    <footer id="footer" class="footer">
+      <a id="openPortal" href="#"><svg class="icon"><use href="#i-external"/></svg>Open greytHR</a>
+      <small id="syncStatus"></small>
+    </footer>
+  </div>
+
+  <template id="setupTemplate">
+    <div class="setup-intro">
+      <h1>Know when you can leave, at a glance.</h1>
+      <p>Track your shift countdown, break allowance, and monthly attendance from your Chrome toolbar.</p>
     </div>
-    <script type="module" src="popup.js"></script>
-  </body>
+    <div class="setup-benefits">
+      <div><svg class="icon"><use href="#i-clock"/></svg><span><strong>Live toolbar badge</strong><small>Refreshes automatically in the background.</small></span></div>
+      <div><svg class="icon"><use href="#i-bell"/></svg><span><strong>Leave and break alerts</strong><small>Get a heads-up before you can leave.</small></span></div>
+    </div>
+    <form id="setupForm" class="stack">
+      <section class="card setup-fields">
+        <h2>Link your portal</h2>
+        <label for="setupTenant">greytHR subdomain</label>
+        <div class="domain-field">
+          <input id="setupTenant" type="text" placeholder="mavenvista" autocomplete="off" spellcheck="false" pattern="[A-Za-z0-9][A-Za-z0-9\-]{0,62}" required aria-describedby="domainSuffix">
+          <span id="domainSuffix">.greythr.com</span>
+        </div>
+        <label for="setupUser">ESS login <span class="subtle">(optional for auto re-login)</span></label>
+        <input id="setupUser" type="text" placeholder="Employee no. or email" autocomplete="username" aria-describedby="setupHint">
+        <label for="setupPass" class="sr-only">greytHR password</label>
+        <input id="setupPass" type="password" placeholder="greytHR password" autocomplete="current-password" aria-describedby="setupHint">
+        <p id="setupHint" class="subtle" role="status">If you enter a login, the extension saves it in this browser to sign you back in when your session expires.</p>
+      </section>
+      <button id="setupConnect" class="primary" type="submit">Connect &amp; start tracking</button>
+      <button id="setupManual" class="secondary" type="submit" name="manual" formnovalidate>Sign in manually in greytHR tab</button>
+    </form>
+  </template>
+  <script type="module" src="popup.js"></script>
+</body>
 </html>
