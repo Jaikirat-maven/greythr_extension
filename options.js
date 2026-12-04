@@ -12,9 +12,16 @@ import {
 const $ = (id) => document.getElementById(id);
 const pad = (n) => String(n).padStart(2, "0");
 
+if (new URLSearchParams(location.search).has("popup")) {
+  document.body.classList.add("embedded");
+  $("settingsHeading").hidden = true;
+}
+
 let theme = DEFAULT_THEME;
 let accent = DEFAULT_ACCENT; // a preset key ("blue") or a hex ("#3b82f6")
 let colors = { ...DEFAULT_STATE_COLORS };
+let savedFeedbackTimer;
+const statusPickers = { colDone: "done", colWaiting: "waiting", colOver: "over" };
 
 // The single hex the colour wheel should show for the current accent.
 function effectiveAccentHex() {
@@ -28,24 +35,32 @@ function effectiveAccentHex() {
 function applyVars() {
   applyTheme(theme, accent, colors);
   document.querySelectorAll("#themeSeg button").forEach((b) =>
-    b.classList.toggle("active", b.dataset.themeVal === theme)
+    b.setAttribute("aria-pressed", String(b.dataset.themeVal === theme))
   );
   const acc = String(accent).toLowerCase();
   document.querySelectorAll(".swatch").forEach((s) => {
     const key = s.dataset.accent;
     const active =
       accent === key || (ACCENTS[key] && ACCENTS[key][0].toLowerCase() === acc);
-    s.classList.toggle("active", active);
+    s.setAttribute("aria-pressed", String(Boolean(active)));
   });
 }
 
 // Pushes the current state into the input controls (wheel + status pickers).
 // Kept separate from applyVars so we don't stomp an input mid-drag.
 function syncControls() {
-  if ($("accentCustom")) $("accentCustom").value = effectiveAccentHex();
-  if ($("colDone")) $("colDone").value = colors.done;
-  if ($("colWaiting")) $("colWaiting").value = colors.waiting;
-  if ($("colOver")) $("colOver").value = colors.over;
+  const custom = $("accentCustom");
+  custom.value = effectiveAccentHex();
+  paintPicker(custom);
+  for (const [id, key] of Object.entries(statusPickers)) {
+    const input = $(id);
+    input.value = colors[key];
+    paintPicker(input);
+  }
+}
+
+function paintPicker(input) {
+  input.parentElement.style.setProperty("--picker-color", input.value);
 }
 
 function paintAppearance() {
@@ -59,8 +74,10 @@ function buildSwatches() {
   for (const [key, [a1, a2]] of Object.entries(ACCENTS)) {
     const b = document.createElement("button");
     b.className = "swatch";
+    b.type = "button";
     b.dataset.accent = key;
     b.title = key;
+    b.setAttribute("aria-label", key + " accent");
     b.style.background = `linear-gradient(135deg, ${a1}, ${a2})`;
     b.addEventListener("click", () => {
       accent = key;
@@ -77,24 +94,28 @@ function wireColorControls() {
   if (wheel) {
     wheel.addEventListener("input", () => {
       accent = wheel.value;
+      paintPicker(wheel);
       applyVars(); // live preview; don't re-sync the wheel we're dragging
     });
     wheel.addEventListener("change", () => {
       accent = wheel.value;
+      paintPicker(wheel);
       chrome.storage.local.set({ accent });
       applyVars();
     });
   }
-  const map = { colDone: "done", colWaiting: "waiting", colOver: "over" };
-  for (const [id, key] of Object.entries(map)) {
+  for (const [id, key] of Object.entries(statusPickers)) {
     const el = $(id);
     if (!el) continue;
     el.addEventListener("input", () => {
       colors = { ...colors, [key]: el.value };
+      paintPicker(el);
       applyVars();
     });
     el.addEventListener("change", () => {
       colors = { ...colors, [key]: el.value };
+      paintPicker(el);
+      applyVars();
       chrome.storage.local.set({ colors });
     });
   }
@@ -123,6 +144,7 @@ async function restore() {
     "leaveMinutes",
     "headsUpMinutes",
     "notificationsEnabled",
+    "badgeEnabled",
     "subdomain",
     "empId",
     "theme",
@@ -146,12 +168,20 @@ async function restore() {
   $("leaveTime").value = `${pad(Math.floor(lv / 60))}:${pad(lv % 60)}`;
   $("headsUp").value = store.headsUpMinutes ?? DEFAULT_HEADSUP_MINUTES;
   $("notificationsEnabled").checked = store.notificationsEnabled !== false;
+  $("badgeEnabled").checked = store.badgeEnabled !== false;
   $("subdomain").value = store.subdomain || "";
   $("empId").value = store.empId || "";
   $("gtUser").value = store.gtUser || "";
   $("gtPass").value = store.gtPass || "";
   $("autoLogin").checked = store.autoLogin !== false;
   paintCredState(!!store.gtUser);
+  paintAccountState(!!(store.subdomain && store.empId));
+}
+
+function paintAccountState(connected) {
+  const status = $("accountStatus");
+  status.textContent = connected ? "✓ Connected" : "○ Setup needed";
+  status.dataset.tone = connected ? "ready" : "off";
 }
 
 function paintCredState(saved) {
@@ -159,7 +189,14 @@ function paintCredState(saved) {
   if (el) el.textContent = saved ? "Login saved on this device." : "No login saved.";
 }
 
-async function save() {
+function showFeedback(message, clear = false) {
+  clearTimeout(savedFeedbackTimer);
+  $("saved").textContent = message;
+  if (clear) savedFeedbackTimer = setTimeout(() => { $("saved").textContent = ""; }, 1500);
+}
+
+async function save(event) {
+  event.preventDefault();
   const h = parseInt($("hours").value, 10) || 0;
   const m = parseInt($("minutes").value, 10) || 0;
   const patch = {
@@ -176,6 +213,7 @@ async function save() {
   }
   patch.headsUpMinutes = Math.max(0, parseInt($("headsUp").value, 10) || 0);
   patch.notificationsEnabled = $("notificationsEnabled").checked;
+  patch.badgeEnabled = $("badgeEnabled").checked;
   const empId = $("empId").value.trim();
   if (empId) patch.empId = empId;
 
@@ -190,15 +228,20 @@ async function save() {
   } else if (!gtUser && !gtPass) {
     // Both blank → leave stored creds untouched (user may only tweak hours).
   } else {
-    $("saved").textContent = "Enter both username and password (or neither).";
+    showFeedback("Enter both username and password (or neither).");
     return;
   }
   patch.autoLogin = $("autoLogin").checked;
 
+  const current = await chrome.storage.local.get(["subdomain", "empId"]);
+  if (patch.subdomain !== current.subdomain || (empId && empId !== String(current.empId))) {
+    patch.cache = {};
+  }
   await chrome.storage.local.set(patch);
+  if (!patch.badgeEnabled) chrome.action.setBadgeText({ text: "" });
+  if (empId) paintAccountState(true);
   paintCredState(!!(gtUser || (await chrome.storage.local.get("gtUser")).gtUser));
-  $("saved").textContent = "Saved ✓";
-  setTimeout(() => ($("saved").textContent = ""), 1500);
+  showFeedback("Saved ✓", true);
 }
 
 // Keep appearance in sync if changed elsewhere / by system in auto mode.
@@ -212,14 +255,13 @@ function checkNotifyPermission() {
   chrome.notifications.getPermissionLevel((level) => {
     if (level === "denied") {
       el.textContent = "⚠ Chrome/Windows is blocking notifications for this extension. Allow them in Windows Settings → System → Notifications.";
-      el.style.color = "#ef4444";
     } else {
       el.textContent = "";
     }
   });
 }
 
-$("save").addEventListener("click", save);
+$("settingsForm").addEventListener("submit", save);
 $("notificationsEnabled").addEventListener("change", checkNotifyPermission);
 $("clearCreds").addEventListener("click", async () => {
   await chrome.storage.local.remove([
@@ -233,8 +275,7 @@ $("clearCreds").addEventListener("click", async () => {
   $("gtUser").value = "";
   $("gtPass").value = "";
   paintCredState(false);
-  $("saved").textContent = "Login forgotten ✓";
-  setTimeout(() => ($("saved").textContent = ""), 1500);
+  showFeedback("Login forgotten ✓", true);
 });
 restore();
 checkNotifyPermission();
